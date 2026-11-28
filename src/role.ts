@@ -20,6 +20,7 @@ export class Role {
   private store: RoleStore
   private config: Config
   private analyze: Analyze
+  private analysisRoute: () => Route | undefined
   private clock: () => number
   private report: (message: string) => void
   private stop = new AbortController()
@@ -27,11 +28,12 @@ export class Role {
   private analyses: Promise<void> = Promise.resolve()
 
   constructor(id: string, store: RoleStore, config: Config, analyze: Analyze,
-      report: (message: string) => void, clock = Date.now) {
+      report: (message: string) => void, analysisRoute: () => Route | undefined, clock = Date.now) {
     this.id = id
     this.store = store
     this.config = config
     this.analyze = analyze
+    this.analysisRoute = analysisRoute
     this.report = report
     this.clock = clock
   }
@@ -68,7 +70,7 @@ export class Role {
       const lock: Progress = state.lock && count - state.lock.turn < this.config.lockTurns
         ? state.lock
         : { turn: count, prompt: shown }
-      const selected = this.config.analysisRoute ?? route ?? null
+      const selected = this.analysisRoute() ?? route
       const next: Profile = { ...state, turns: count, lastInteraction: now, idleChecked: false, route: route ?? null,
         sessions: { ...state.sessions, [key]: { turn, prompt: shown } }, lock }
       await this.store.put(this.id, next)
@@ -83,7 +85,7 @@ export class Role {
     if (!due(this.state(), this.clock())) return
     await this.write(async () => {
       const state = this.state()
-      const route = this.config.analysisRoute ?? state.route
+      const route = this.analysisRoute() ?? state.route
       if (!due(state, this.clock()) || !route || state.lastInteraction === null) return
       await this.store.put(this.id, { ...state, idleChecked: true })
       this.schedule({ epoch: state.epoch, turns: state.turns, lastInteraction: state.lastInteraction, route })

@@ -98,6 +98,91 @@ function EmotionTable({ id, emotion, onChange }) {
     notice && h('p', { role: 'status' }, notice))
 }
 
+function routeKey(route) {
+  return route ? JSON.stringify([route.provider, route.model]) : ''
+}
+
+function AnalysisSettings() {
+  const [data, setData] = useState(null)
+  const [draft, setDraft] = useState(null)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [saving, setSaving] = useState(false)
+  const refreshRef = useRef(() => {})
+  useEffect(() => {
+    const abort = new AbortController()
+    let sequence = 0
+    async function refresh() {
+      if (document.hidden || abort.signal.aborted) return
+      const seq = ++sequence
+      try {
+        const next = await api('', { signal: abort.signal }, 'analysis')
+        if (!abort.signal.aborted && seq === sequence) { setData(next); setError('') }
+      } catch (err) {
+        if (!abort.signal.aborted && seq === sequence) setError(err.message)
+      }
+    }
+    refreshRef.current = refresh
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    refresh()
+    return () => {
+      abort.abort()
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [])
+
+  const route = draft ? draft.route : data?.route
+  const models = new Map(data?.providers.flatMap(provider => provider.models.map(model => {
+    const route = { provider: provider.id, model: model.id }
+    return [routeKey(route), route]
+  })))
+  const key = routeKey(route)
+  const unavailable = !!route && !models.has(key)
+  const failed = data?.providers.filter(provider => provider.unavailable).map(provider => provider.name) ?? []
+  const conflict = !!draft && draft.revision !== data.revision
+  async function save() {
+    setSaving(true)
+    try {
+      const saved = await post('', draft, 'analysis')
+      setData(previous => ({ ...previous, ...saved }))
+      setDraft(null)
+      setNotice('已保存分析模型。')
+    } catch (err) { setNotice(err.message) }
+    finally { setSaving(false); refreshRef.current() }
+  }
+  return h('div', { className: 'field' },
+    h('label', { htmlFor: 'affection-analysis-model' }, '情感分析模型'),
+    h('select', { id: 'affection-analysis-model', value: key, disabled: !data || saving,
+      onFocus: () => refreshRef.current(),
+      onPointerDown: () => refreshRef.current(),
+      onChange: e => {
+        setDraft({ route: models.get(e.target.value) ?? null, revision: draft?.revision ?? data.revision })
+        setNotice('')
+      },
+    },
+    h('option', { value: '' }, '跟随主对话模型'),
+    unavailable && h('option', { value: key, disabled: true }, `${route.provider} / ${route.model}（当前不在列表中）`),
+    data?.providers.filter(provider => provider.models.length).map(provider =>
+      h('optgroup', { key: provider.id, label: `${provider.name} · ${provider.id}` }, provider.models.map(model =>
+        h('option', { key: model.id, value: routeKey({ provider: provider.id, model: model.id }) },
+          model.name === model.id ? model.id : `${model.name} · ${model.id}`))))),
+    h('p', { className: 'hint' }, '此设置适用于所有已接管预设的互动分析和空闲评估。'),
+    !data && !error && h('p', { role: 'status' }, '正在加载 DSH 模型…'),
+    data && !models.size && h('p', { className: 'hint' }, 'DSH 暂无可选模型，可在 DSH 的模型设置中添加。'),
+    failed.length > 0 && h('p', { className: 'hint' }, `以下提供商的模型暂时无法读取：${failed.join('、')}`),
+    error && h('p', { role: 'alert' }, error),
+    conflict && h('p', { role: 'alert' }, '其他窗口已更新分析模型，当前选择已保留。'),
+    (draft || notice || error) && h('div', { className: 'actions' },
+      draft && h('button', { type: 'button', disabled: saving || conflict || unavailable || key === routeKey(data.route), onClick: save },
+        saving ? '保存中…' : '保存分析模型'),
+      (draft || error) && h('button', { type: 'button', disabled: saving, onClick: () => {
+        setDraft(null); setNotice(''); refreshRef.current()
+      } }, '重新载入分析模型'),
+      notice && h('span', { role: 'status' }, notice)))
+}
+
 function ChatSettings() {
   const [rows, setRows] = useState([])
   const [id, select] = useState('')
@@ -187,8 +272,9 @@ function ChatSettings() {
   const tools = [...new Set([...(data?.tools ?? []), ...(value?.tools ?? [])])]
   return h('section', { className: 'aff-chat' },
     h('style', null, css), h('h2', null, '情感聊天'),
+    h(AnalysisSettings),
     h('label', { className: 'field' }, '角色预设',
-      h('select', { value: id, disabled: saving, onPointerDown: () => refreshRef.current(),
+      h('select', { id: 'affection-preset', value: id, disabled: saving, onPointerDown: () => refreshRef.current(),
         onKeyDown: e => { if (['ArrowDown','Enter',' '].includes(e.key)) refreshRef.current() },
         onChange: e => { select(e.target.value); setNotice(''); setError('') } },
         rows.map(row => h('option', { key: row.id, value: row.id },

@@ -1,6 +1,6 @@
 {
   "name": "@atmluck/dsh-plugin-affection",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "按 DSH 角色预设保存关系、演绎情绪并分析互动",
   "type": "module",
   "license": "AGPL-3.0-only",

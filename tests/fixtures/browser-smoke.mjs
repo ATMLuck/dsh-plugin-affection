@@ -88,10 +88,22 @@ export async function browserSmoke(ctx, api) {
     })
     await has("!!document.querySelector('.aff-chat textarea')")
     const page = "document.querySelector('.aff-chat')"
-    const select = id => evaluate(`{const s=${page}.querySelector('select');s.value=${JSON.stringify(id)};s.dispatchEvent(new Event('change',{bubbles:true}));}`)
+    const select = (id, selector = '#affection-preset') => evaluate(`{const s=${page}.querySelector(${JSON.stringify(selector)});s.value=${JSON.stringify(id)};s.dispatchEvent(new Event('change',{bubbles:true}));}`)
     const edit = text => evaluate(`{const t=${page}.querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,${JSON.stringify(text)});t.dispatchEvent(new Event('input',{bubbles:true}))}`)
     const button = label => `[...${page}.querySelectorAll('button')].find(b=>b.textContent==='${label}')`
     console.log('Settings page mounted')
+    const modelSelect = '#affection-analysis-model'
+    const analysisRoute = { provider: 'affection-analysis-fixture', model: 'classifier' }
+    const selectedModel = JSON.stringify([analysisRoute.provider, analysisRoute.model])
+    const analysisSettings = () => api('', undefined, 200, 'analysis')
+    await has(page + `.querySelector('${modelSelect}').value === ${JSON.stringify(selectedModel)}`)
+    await select('', modelSelect)
+    await click(button('保存分析模型'))
+    await until(async () => (await analysisSettings()).route === null, 'Browser did not save follow mode')
+    await has(page + `.querySelector('${modelSelect}').disabled === false`)
+    await select(selectedModel, modelSelect)
+    await click(button('保存分析模型'))
+    await until(async () => (await analysisSettings()).route?.model === analysisRoute.model, 'Browser did not save analysis model')
     await select(editor)
     await has(page + ".innerText.includes('暂无情绪档案')")
     await edit('草稿 {{literal}}')
@@ -133,7 +145,7 @@ export async function browserSmoke(ctx, api) {
     await click(button('新建预设'))
     await setInput('form input[type=text]', '浏览器新预设')
     await click(button('创建预设'))
-    await has(page + ".querySelector('select').selectedOptions[0]?.textContent.startsWith('浏览器新预设')")
+    await has(page + ".querySelector('#affection-preset').selectedOptions[0]?.textContent.startsWith('浏览器新预设')")
     await has(page + ".innerText.includes('暂无情绪档案')")
     assert.equal(await evaluate(page + ".querySelector('textarea').value"), '')
     console.log('AFFECTION_BROWSER_SMOKE_OK')

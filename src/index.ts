@@ -65,14 +65,14 @@ export async function apply(ctx: Context, config: Config) {
     if (pending) return pending
     const job = (async () => {
       if (!table.get(id)) await table.put(id, makeProfile(config, config.fullAffectionPresets.includes(id), Date.now()))
-      const role = new Role(id, table, config, analyze, message => ctx.logger.warn(message))
+      const role = new Role(id, table, config, analyze, message => ctx.logger.warn(message), () => settings.analysisRoute())
       roles.set(id, role)
       return role
     })()
     initializing.set(id, job)
     try { return await job } finally { initializing.delete(id) }
   }
-  const settings = new PresetSettings(ctx, preferences.table('presets'), id => table.get(id), config, loadRole)
+  const settings = new PresetSettings(ctx, preferences.table('presets'), preferences.global, id => table.get(id), config, loadRole)
   serveSettings(ctx, settings)
   function selection(agent: Agent) {
     const preset = ctx.agentPresets.presetForSession(agent.session)

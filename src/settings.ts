@@ -1,11 +1,14 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
+import type {} from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-tools'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
+import type { DomainGlobal } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 import { describe } from './emotion.ts'
-import type { Profile, Rules } from './emotion.ts'
+import type { Profile } from './emotion.ts'
 import type { Role } from './role.ts'
+import type { Config } from './schema.ts'
 import { randomUUID } from 'node:crypto'
 
 const form = z.object({
@@ -17,8 +20,16 @@ const form = z.object({
 export type ChatSettings = z.infer<typeof form>
 const storedForm = form.extend({ createdName: z.string().min(1).optional() })
 type SavedSettings = z.infer<typeof storedForm>
+const analysisForm = z.object({
+  route: z.object({ provider: z.string().min(1), model: z.string().min(1) }).strict().nullable(),
+  revision: z.number().int().nonnegative(),
+}).strict()
+const storedAnalysis = analysisForm.partial({ route: true })
+type SavedAnalysis = z.infer<typeof storedAnalysis>
 export const settingsDomain = defineDomain({
-  name: 'dsh_affection_settings', version: 1, tables: { presets: domainTable<string, SavedSettings>(storedForm) },
+  name: 'dsh_affection_settings', version: 1,
+  global: { schema: storedAnalysis, initial: { revision: 0 } },
+  tables: { presets: domainTable<string, SavedSettings>(storedForm) },
 })
 
 interface SettingsTable {
@@ -44,23 +55,58 @@ export class SettingsProblem extends Error {
 export class PresetSettings {
   private ctx: Context
   private table: SettingsTable
+  private analysis: Pick<DomainGlobal<SavedAnalysis>, 'get' | 'set'>
   private profile: (id: string) => Profile | undefined
-  private rules: Rules
+  private config: Config
   private loadRole: (id: string) => Promise<Role>
   private created = new Map<string, () => Promise<void>>()
   private closed = false
   private writes = Promise.resolve()
-  constructor(ctx: Context, table: SettingsTable, profile: (id: string) => Profile | undefined, rules: Rules,
+  constructor(ctx: Context, table: SettingsTable, analysis: Pick<DomainGlobal<SavedAnalysis>, 'get' | 'set'>,
+    profile: (id: string) => Profile | undefined, config: Config,
     loadRole: (id: string) => Promise<Role>) {
     this.ctx = ctx
     this.table = table
+    this.analysis = analysis
     this.profile = profile
-    this.rules = rules
+    this.config = config
     this.loadRole = loadRole
   }
   get(id: string): ChatSettings {
     const { enabled = false, persona = '', tools = [], revision = 0 } = this.table.get(id) ?? {}
     return { enabled, persona, tools, revision }
+  }
+  analysisRoute() {
+    const { route = this.config.analysisRoute } = this.analysis.get()
+    return route ?? undefined
+  }
+  async analysisDetail() {
+    const providers = await Promise.all(this.ctx.llm.listProviders().map(async ({ id, name }) => {
+      try {
+        const models = await this.ctx.llm.listModels(id)
+        return { id, name, models: models.map(({ id, name }) => ({ id, name })) }
+      } catch {
+        return { id, name, models: [], unavailable: true }
+      }
+    }))
+    return { route: this.analysisRoute() ?? null, revision: this.analysis.get().revision, providers }
+  }
+  saveAnalysis(input: unknown) {
+    return this.write(async () => {
+      const result = analysisForm.safeParse(input)
+      if (!result.success) throw new SettingsProblem(400, '情感分析模型设置无效。')
+      const { route, revision } = result.data
+      if (revision !== this.analysis.get().revision)
+        throw new SettingsProblem(409, '分析模型已在其他窗口更新。请选择重新载入。')
+      if (route) {
+        const models = await this.ctx.llm.listModels(route.provider).catch(() => [])
+        if (!models.some(model => model.id === route.model))
+          throw new SettingsProblem(400, '所选模型已不在 DSH 模型列表中，请重新选择。')
+      }
+      const next = { route, revision: revision + 1 }
+      await this.analysis.set(next)
+      return next
+    })
   }
   async restorePresets() {
     for (const [id, record] of this.table.entries()) {
@@ -86,7 +132,7 @@ export class PresetSettings {
     return { settings: this.get(id), tools, emotion: state ? this.emotion(state) : null, broken: preset.broken }
   }
   private emotion(state: Profile) {
-    const { values, towards, self } = describe(state, Date.now(), this.rules)
+    const { values, towards, self } = describe(state, Date.now(), this.config)
     const { libidoOther, aggressionOther, libidoSelf, aggressionSelf } = state.axes
     return { values: { affection: state.affection, ...values }, baseline: {
       libidoOther: libidoOther.base, aggressionOther: aggressionOther.base,
@@ -165,18 +211,21 @@ export function serveSettings(ctx: Context, settings: PresetSettings) {
       async fetch(request) {
         const query = new URL(request.url).searchParams
         const id = query.get('preset')
+        const edit = query.get('edit')
+        const analysis = !id && edit === 'analysis'
         const headers = { 'cache-control': 'no-store' }
         try {
           if (request.method === 'GET')
-            return Response.json(id ? await settings.detail(id) : await settings.roster(), { headers })
+            return Response.json(analysis ? await settings.analysisDetail() : id ? await settings.detail(id) : await settings.roster(), { headers })
           if (!request.headers.get('content-type')?.startsWith('application/json'))
             throw new SettingsProblem(400, '请提交 JSON 设置。')
           let input: unknown
           try { input = await request.json() } catch { throw new SettingsProblem(400, '设置格式无效。') }
-          if (!id && query.get('edit') === 'preset')
+          if (analysis) return Response.json(await settings.saveAnalysis(input), { headers })
+          if (!id && edit === 'preset')
             return Response.json(await settings.create(input), { headers })
           if (!id) throw new SettingsProblem(400, '请选择预设。')
-          const result = query.get('edit') === 'emotion' ? await settings.changeEmotion(id, input) : await settings.save(id, input)
+          const result = edit === 'emotion' ? await settings.changeEmotion(id, input) : await settings.save(id, input)
           return Response.json(result, { headers })
         } catch (error) {
           const problem = error instanceof SettingsProblem ? error : new SettingsProblem(500, '读取或保存角色设置失败。')

@@ -8,12 +8,12 @@ const route = { provider: 'offline', model: 'fixed' }
 const input = { latest: '谢谢', history: '' }
 const vector = { libidoOther: 1, aggressionOther: -1, libidoSelf: 0, aggressionSelf: 0 }
 const delta = { current: vector, base: vector, affection: 1, intensity: 1 }
-function setup(analyze = async () => delta) {
+function setup(analyze = async () => delta, selectModel = () => undefined) {
   const cfg = Config({})
   const rows = new Map([['a',makeProfile(cfg,false,0)]])
   let clock = 0
   const store = { get: key => rows.get(key), put: async (key, v) => rows.set(key,structuredClone(v)) }
-  const open = () => new Role('a',store,cfg,analyze,() => {},() => clock)
+  const open = () => new Role('a',store,cfg,analyze,() => {},selectModel,() => clock)
   const role = open()
   const send = async (sid, turn) => role.admit(sid,turn,route,input,await role.preview(sid,turn))
   return { role, send, open, state: () => rows.get('a'), time: n => { clock = n } }
@@ -77,6 +77,30 @@ test('idle is claimed once per interval and survives restart', async () => {
   await restored.idle()
   await restored.settle()
   assert.equal(calls,3)
+  await restored.close()
+})
+
+test('interaction and idle analyses use the current independent route and can return to the conversation route', async () => {
+  const calls = []
+  let selected = { provider: 'analysis', model: 'fast' }
+  const { role, send, state, time, open } = setup(async request => { calls.push(request.route); return delta }, () => selected)
+  await send('s', 1)
+  await send('s', 2)
+  await role.settle()
+  assert.deepEqual(calls, [selected])
+  assert.deepEqual(state().route, route)
+  await role.close()
+
+  const restored = open()
+  selected = { provider: 'analysis', model: 'precise' }
+  time(6 * hour)
+  await restored.idle()
+  await restored.settle()
+  assert.deepEqual(calls.at(-1), selected)
+  selected = undefined
+  await restored.admit('s', 3, route, input, 'snapshot')
+  await restored.settle()
+  assert.deepEqual(calls.at(-1), route)
   await restored.close()
 })
 test('fresh interaction invalidates a pending idle result', async () => {

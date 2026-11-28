@@ -32,6 +32,10 @@ export function apply(ctx) {
     execute: async (_args, run) => { executions++; return toolAction(run) },
   }))
   class FixedModel extends LlmAdapter {
+    async listModels(provider) {
+      const id = provider === 'affection-fixture' ? 'fixed' : 'classifier'
+      return [{ provider, id, name: id === 'fixed' ? '固定回复' : '固定情感分析' }]
+    }
     async *stream(options) {
       const vector = { libidoOther: 1, aggressionOther: -1, libidoSelf: 0, aggressionSelf: 0 }
       const auxiliary = options.purpose === 'affection-analysis'
@@ -54,7 +58,7 @@ export function apply(ctx) {
       yield { type: 'finish', reason: {kind:'stop'} }
     }
   }
-  ctx.llm.registerAdapter(['affection-fixture'], new FixedModel())
+  ctx.llm.registerAdapter(['affection-fixture', 'affection-analysis-fixture'], new FixedModel())
   const handles = []
   async function agent(preset, sub = false) {
     const handle = await ctx.agents.create({ sessionId: 'aff-' + randomUUID(), meta: { agentPreset: preset,
@@ -86,6 +90,8 @@ export function apply(ctx) {
       action, epoch:(await emotion())?.epoch ?? 0, ...(values ? {values} : {}),
     }, 200, 'emotion')
     const restored = process.env.AFFECTION_SMOKE_RESTORE === '1'
+    const analysisRoute = { provider: 'affection-analysis-fixture', model: 'classifier' }
+    const analysisSettings = () => api('', undefined, 200, 'analysis')
     const persona = '你是海岸观测员。原样保留 {{name}}。'
     const plain = await agent('standard')
     if (!restored) {
@@ -127,6 +133,7 @@ export function apply(ctx) {
     if (process.env.AFFECTION_SMOKE_RESTORE === '1') {
       assert.equal((await emotion()).values.affection,73)
       assert.equal((await emotion()).turns,3)
+      assert.deepEqual((await analysisSettings()).route, analysisRoute)
       const preset = (await api()).find(p => p.name === '验收预设')
       assert.ok(preset)
       assert.equal((await api(preset.id)).settings.persona, '独立人格')
@@ -149,16 +156,25 @@ export function apply(ctx) {
     for (let i=0; i<80 && (await emotion()).values.affection === 50; i++) await delay(25)
     assert.equal((await emotion()).values.affection,50.3)
     assert.equal(analyses.length,1)
+    assert.equal(analyses[0].provider, 'affection-fixture')
+    assert.equal(analyses[0].model, 'fixed')
     assert.equal(chats.length,2)
     assert.match(analyses[0].messages[0].content[0].text, /谢谢/)
+    const analysis = await analysisSettings()
+    assert.equal(analysis.route, null)
+    assert.ok(analysis.providers.find(p => p.id === analysisRoute.provider)?.models.some(m => m.id === analysisRoute.model))
+    await api('', { route: analysisRoute, revision: analysis.revision }, 200, 'analysis')
     askForTool = true
     await send(b,'工具测试')
     for (let i=0; i<80 && analyses.length<2; i++) await delay(25)
     assert.equal(chats.length,4)
+    assert.ok(chats.slice(2).every(call => call.provider === 'affection-fixture' && call.model === 'fixed'))
     assert.equal(executions,1)
     assert.deepEqual(chats[3].tools ?? [], [])
     assert.ok(JSON.stringify(chats[3].messages).includes('ok'))
     assert.equal(analyses.length,2)
+    assert.equal(analyses[1].provider, analysisRoute.provider)
+    assert.equal(analyses[1].model, analysisRoute.model)
     assert.equal((await emotion()).turns,3)
     const context = call => call.messages.filter(m => m.source?.kind === 'runtime-context').at(-1)
     assert.deepEqual(context(chats[2]), context(chats[3]))
